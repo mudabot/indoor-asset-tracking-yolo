@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.pt
+*.onnx
+*.engine
+data/raw_videos/*.mp4
+data/raw_videos/*.avi
