@@ -14,12 +14,38 @@ class AssetTracker:
         model_path: str = "yolo11s.pt",
         tracker_cfg: str = "bytetrack.yaml",
         conf_threshold: float = 0.35,
-        target_classes: list[str] | None = None,
+        target_classes: list[str | int] | None = None,
     ) -> None:
         self.model = YOLO(model_path)
         self.tracker_cfg = tracker_cfg
         self.conf_threshold = conf_threshold
-        self.allowed_classes = set(target_classes) if target_classes else None
+        self.class_ids: list[int] | None = self._resolve_class_ids(target_classes)
+        self.allowed_ids: set[int] | None = (
+            set(self.class_ids) if self.class_ids is not None else None
+        )
+
+    def _resolve_class_ids(
+        self, target_classes: list[str | int] | None
+    ) -> list[int] | None:
+        if not target_classes:
+            return None
+
+        name_to_id = {
+            str(name).lower(): int(cls_id) for cls_id, name in self.model.names.items()
+        }
+        resolved: list[int] = []
+
+        for item in target_classes:
+            if isinstance(item, int):
+                resolved.append(item)
+            elif str(item).isdigit():
+                resolved.append(int(str(item)))
+            else:
+                cls_id = name_to_id.get(str(item).strip().lower())
+                if cls_id is not None:
+                    resolved.append(cls_id)
+
+        return resolved or None
 
     def track_frame(self, frame: np.ndarray) -> tuple[list[dict[str, Any]], Any]:
         """Detect and track assets across frames, returning persistent track IDs and result."""
@@ -27,6 +53,7 @@ class AssetTracker:
             source=frame,
             tracker=self.tracker_cfg,
             conf=self.conf_threshold,
+            classes=self.class_ids,
             persist=True,
             verbose=False,
         )
@@ -48,11 +75,10 @@ class AssetTracker:
         for box, conf, cls_id, track_id in zip(boxes, confs, cls_ids, track_ids):
             if track_id is None:
                 continue
-
-            class_name = self.model.names.get(cls_id, str(cls_id))
-            if self.allowed_classes and class_name not in self.allowed_classes:
+            if self.allowed_ids is not None and int(cls_id) not in self.allowed_ids:
                 continue
 
+            class_name = self.model.names.get(int(cls_id), str(cls_id))
             x1, y1, x2, y2 = [round(float(v), 2) for v in box]
             tracked_assets.append(
                 {
