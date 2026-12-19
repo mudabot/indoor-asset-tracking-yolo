@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Indoor Asset Tracking — Floor Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --warn: #f59e0b;
+      --ok: #22c55e;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .controls { display: flex; gap: 8px; align-items: center; }
+    button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .card h2 { font-size: 1rem; margin: 0 0 10px; color: var(--accent); }
+    canvas {
+      width: 100%;
+      height: auto;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: block;
+    }
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+    ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+    li {
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 0.9rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      margin-left: 6px;
+    }
+    .present { background: rgba(34, 197, 94, 0.2); color: var(--ok); }
+    .missing { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
+    .meta { color: var(--muted); font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Classroom Floor Dashboard</h1>
+      <div class="meta" id="status">Polling every 1.5s…</div>
+    </div>
+    <div class="controls">
+      <label class="meta">Room W×L (m):
+        <input id="roomW" type="number" value="8" step="0.5" style="width:60px" />
+        <input id="roomL" type="number" value="6" step="0.5" style="width:60px" />
+      </label>
+      <button onclick="refreshAll()">Refresh</button>
+      <button onclick="resetApi()">Reset State</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Mapped Assets (Homography Active)</h2>
+      <canvas id="floorCanvas" width="800" height="600"></canvas>
+    </div>
+
+    <div class="stack">
+      <div class="card">
+        <h2>Unmapped Assets (floor_xy = null)</h2>
+        <ul id="unmappedList"></ul>
+      </div>
+
+      <div class="card">
+        <h2>Recent Alerts</h2>
+        <ul id="alertsList"></ul>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("floorCanvas");
+    const ctx = canvas.getContext("2d");
+
+    function drawFloor(assets) {
+      const roomW = Math.max(1, parseFloat(document.getElementById("roomW").value) || 8);
+      const roomL = Math.max(1, parseFloat(document.getElementById("roomL").value) || 6);
+      const pad = 40;
+      const drawW = canvas.width - pad * 2;
+      const drawH = canvas.height - pad * 2;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Grid
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= roomW; x++) {
+        const px = pad + (x / roomW) * drawW;
+        ctx.beginPath(); ctx.moveTo(px, pad); ctx.lineTo(px, pad + drawH); ctx.stroke();
+      }
+      for (let y = 0; y <= roomL; y++) {
+        const py = pad + drawH - (y / roomL) * drawH;
+        ctx.beginPath(); ctx.moveTo(pad, py); ctx.lineTo(pad + drawW, py); ctx.stroke();
+      }
+
+      // Room border
+      ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(pad, pad, drawW, drawH);
+
+      // Mapped points
+      for (const a of assets) {
+        if (!a.floor_xy || typeof a.floor_xy.x !== "number" || typeof a.floor_xy.y !== "number") continue;
+        const px = pad + (a.floor_xy.x / roomW) * drawW;
+        const py = pad + drawH - (a.floor_xy.y / roomL) * drawH;
+
+        ctx.beginPath();
+        ctx.arc(px, py, 9, 0, Math.PI * 2);
+        ctx.fillStyle = a.state === "missing" ? "#f59e0b" : "#38bdf8";
+        ctx.fill();
+
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "12px sans-serif";
+        ctx.fillText(`#${a.track_id} ${a.class_name}`, px + 12, py + 4);
+      }
+    }
+
+    async function refreshAll() {
+      try {
+        const [assetsRes, alertsRes] = await Promise.all([
+          fetch("/assets"),
+          fetch("/alerts"),
+        ]);
+        const assets = await assetsRes.json();
+        const alerts = await alertsRes.json();
+
+        drawFloor(assets);
+
+        const unmapped = assets.filter(a => !a.floor_xy);
+        const uList = document.getElementById("unmappedList");
+        uList.innerHTML = unmapped.length
+          ? unmapped.map(a => `
+              <li>
+                <strong>#${a.track_id} ${a.class_name}</strong>
+                <span class="badge ${a.state}">${a.state}</span>
+                <div class="meta">conf ${a.confidence} · frame ${a.frame_id} · zone ${a.zone ?? "none"}</div>
+              </li>
+            `).join("")
+          : `<li class="meta">No unmapped assets</li>`;
+
+        const aList = document.getElementById("alertsList");
+        aList.innerHTML = alerts.length
+          ? [...alerts].reverse().map(al => `
+              <li>
+                <strong>${al.message}</strong>
+                <div class="meta">${al.type} · ${al.severity}</div>
+              </li>
+            `).join("")
+          : `<li class="meta">No alerts</li>`;
+
+        document.getElementById("status").textContent =
+          `Last update: ${new Date().toLocaleTimeString()} · ${assets.length} assets · ${alerts.length} alerts`;
+      } catch (err) {
+        document.getElementById("status").textContent = `Error polling API: ${err}`;
+      }
+    }
+
+    async function resetApi() {
+      await fetch("/reset", { method: "DELETE" });
+      refreshAll();
+    }
+
+    refreshAll();
+    setInterval(refreshAll, 1500);
+  </script>
+</body>
+</html>
