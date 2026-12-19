@@ -1,0 +1,3 @@
+{"frame_id": 1, "timestamp": 0.0, "assets": [{"track_id": 10, "class_name": "laptop", "confidence": 0.92, "bbox": {"x1": 120, "y1": 140, "x2": 260, "y2": 250}, "floor_xy": {"x": 2.4, "y": 3.1}, "zone": "seating_area"}, {"track_id": 11, "class_name": "book", "confidence": 0.84, "bbox": {"x1": 400, "y1": 300, "x2": 480, "y2": 360}}]}
+{"frame_id": 2, "timestamp": 0.5, "assets": [{"track_id": 10, "class_name": "laptop", "confidence": 0.9, "bbox": {"x1": 122, "y1": 141, "x2": 262, "y2": 251}, "floor_xy": {"x": 2.5, "y": 3.1}, "zone": "seating_area"}]}
+{"frame_id": 3, "timestamp": 1.0, "assets": [{"track_id": 12, "class_name": "chair", "confidence": 0.88, "bbox": {"x1": 510, "y1": 220, "x2": 640, "y2": 410}, "floor_xy": {"x": 6.2, "y": 1.8}, "zone": "front_lectern"}]}
