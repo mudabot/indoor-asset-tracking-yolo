@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,10 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Indoor Asset Tracking — Module 4 API")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-UI_PATH = REPO_ROOT / "ui" / "index.html"
+UI_DIR = REPO_ROOT / "ui"
+UI_PATH = UI_DIR / "index.html"
+if UI_DIR.exists():
+    app.mount("/static", StaticFiles(directory=UI_DIR), name="static")
 ALLOWED_VIDEO_DIR = Path(os.getenv("ALLOWED_VIDEO_DIR", str(REPO_ROOT / "data" / "raw_videos"))).resolve()
 ASSET_DB_PATH = os.getenv("ASSET_DB_PATH", str(REPO_ROOT / "data" / "outputs" / "tracking_state.db"))
 
