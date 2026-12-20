@@ -2,21 +2,42 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import logging
 import os
+import sqlite3
 import threading
 import time
+from collections import deque
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import cv2
+import numpy as np
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+logger = logging.getLogger(__name__)
+
 app = FastAPI(title="Indoor Asset Tracking — Module 4 API")
 
-UI_PATH = Path(__file__).resolve().parent.parent / "ui" / "index.html"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+UI_PATH = REPO_ROOT / "ui" / "index.html"
+ALLOWED_VIDEO_DIR = Path(os.getenv("ALLOWED_VIDEO_DIR", str(REPO_ROOT / "data" / "raw_videos"))).resolve()
+ASSET_DB_PATH = os.getenv("ASSET_DB_PATH", str(REPO_ROOT / "data" / "outputs" / "tracking_state.db"))
+
 MISSING_TIMEOUT_SEC = float(os.getenv("ASSET_MISSING_TIMEOUT_SEC", "5.0"))
+MAX_RECENT_ALERTS = max(1, int(os.getenv("MAX_RECENT_ALERTS", "200")))
+ASSET_EVICT_TIMEOUT_SEC = float(os.getenv("ASSET_EVICT_TIMEOUT_SEC", "300.0"))
+DEFAULT_WEBCAM_INDEX = int(os.getenv("WEBCAM_INDEX", "0"))
+
+ENABLE_LIVE_TRACKING = os.getenv("ENABLE_LIVE_TRACKING", "1").lower() not in {"0", "false", "no"}
+YOLO_MODEL_PATH = os.getenv("YOLO_MODEL_PATH", "yolo11s.pt")
+TRACKER_CFG = os.getenv("TRACKER_CFG", "bytetrack.yaml")
+YOLO_CONF_THRESHOLD = float(os.getenv("YOLO_CONF_THRESHOLD", "0.35"))
+TARGET_CLASSES = [c.strip() for c in os.getenv("TARGET_CLASSES", "laptop,chair,person,book").split(",") if c.strip()]
 
 
 class BBox(BaseModel):
@@ -48,42 +69,179 @@ class VideoSourceRequest(BaseModel):
 
 
 LATEST_ASSETS: dict[int, dict[str, Any]] = {}
-RECENT_ALERTS: list[dict[str, Any]] = []
+RECENT_ALERTS: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_ALERTS)
 ALERTED_MISSING: set[int] = set()
+ACTIVE_MISSING_ALERTS: dict[int, dict[str, Any]] = {}
 
 _frame_lock = threading.Lock()
 _latest_jpeg: bytes | None = None
-_stream_state: dict[str, Any] = {"mode": "none", "source": None, "running": False}
+_stream_state: dict[str, Any] = {
+    "mode": "none",
+    "source": None,
+    "running": False,
+    "tracking_enabled": False,
+}
 _worker_thread: threading.Thread | None = None
 _stop_event = threading.Event()
+_live_tracker: Any | None = None
+_db_conn: sqlite3.Connection | None = None
 
 
-def _placeholder_jpeg(label: str = "No video feed active — start webcam, video, or replay") -> bytes:
-    img = (
-        cv2.imencode(
-            ".jpg",
-            __import__("numpy").zeros((450, 800, 3), dtype=__import__("numpy").uint8),
-        )[1]
+def _init_db() -> sqlite3.Connection | None:
+    if not ASSET_DB_PATH:
+        return None
+    if ASSET_DB_PATH != ":memory:":
+        Path(ASSET_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(ASSET_DB_PATH, check_same_thread=False)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS assets (
+            track_id INTEGER PRIMARY KEY,
+            payload_json TEXT NOT NULL
+        )
+        """
     )
-    frame = img.copy()
-    canvas = __import__("numpy").zeros((450, 800, 3), dtype=__import__("numpy").uint8)
-    canvas[:] = (15, 23, 42)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS alerts (
+            id TEXT PRIMARY KEY,
+            timestamp REAL NOT NULL,
+            payload_json TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def _load_state_from_db() -> None:
+    if _db_conn is None:
+        return
+    with _frame_lock:
+        for track_id, payload_json in _db_conn.execute("SELECT track_id, payload_json FROM assets"):
+            LATEST_ASSETS[int(track_id)] = json.loads(payload_json)
+        rows = _db_conn.execute(
+            "SELECT payload_json FROM alerts ORDER BY timestamp ASC LIMIT ?",
+            (MAX_RECENT_ALERTS,),
+        ).fetchall()
+        for (payload_json,) in rows:
+            alert = json.loads(payload_json)
+            RECENT_ALERTS.append(alert)
+            if alert.get("type") == "asset_missing":
+                tid = int(alert["track_id"])
+                if tid in LATEST_ASSETS and LATEST_ASSETS[tid].get("state") == "missing":
+                    ALERTED_MISSING.add(tid)
+                    ACTIVE_MISSING_ALERTS[tid] = alert
+
+
+def _persist_asset_unlocked(track_id: int, asset: dict[str, Any]) -> None:
+    if _db_conn is None:
+        return
+    _db_conn.execute(
+        "INSERT OR REPLACE INTO assets (track_id, payload_json) VALUES (?, ?)",
+        (int(track_id), json.dumps(asset)),
+    )
+    _db_conn.commit()
+
+
+def _delete_asset_unlocked(track_id: int) -> None:
+    if _db_conn is None:
+        return
+    _db_conn.execute("DELETE FROM assets WHERE track_id = ?", (int(track_id),))
+    _db_conn.commit()
+
+
+def _persist_alert_unlocked(alert: dict[str, Any]) -> None:
+    if _db_conn is None:
+        return
+    _db_conn.execute(
+        "INSERT OR REPLACE INTO alerts (id, timestamp, payload_json) VALUES (?, ?, ?)",
+        (str(alert["id"]), float(alert["timestamp"]), json.dumps(alert)),
+    )
+    _db_conn.execute(
+        """
+        DELETE FROM alerts WHERE id NOT IN (
+            SELECT id FROM alerts ORDER BY timestamp DESC LIMIT ?
+        )
+        """,
+        (MAX_RECENT_ALERTS,),
+    )
+    _db_conn.commit()
+
+
+def _clear_db_unlocked() -> None:
+    if _db_conn is None:
+        return
+    _db_conn.execute("DELETE FROM assets")
+    _db_conn.execute("DELETE FROM alerts")
+    _db_conn.commit()
+
+
+_db_conn = _init_db()
+_load_state_from_db()
+
+
+def _get_live_tracker() -> Any | None:
+    global _live_tracker
+    if not ENABLE_LIVE_TRACKING:
+        return None
+    if _live_tracker is not None:
+        return _live_tracker
+    try:
+        from tracking.tracker import AssetTracker
+
+        _live_tracker = AssetTracker(
+            model_path=YOLO_MODEL_PATH,
+            tracker_cfg=TRACKER_CFG,
+            conf_threshold=YOLO_CONF_THRESHOLD,
+            target_classes=TARGET_CLASSES or None,
+        )
+        logger.info("Live tracking enabled with model=%s tracker=%s", YOLO_MODEL_PATH, TRACKER_CFG)
+    except Exception as exc:
+        logger.warning("Live tracking disabled (could not initialize AssetTracker): %s", exc)
+        _live_tracker = None
+    return _live_tracker
+
+
+@lru_cache(maxsize=8)
+def _placeholder_jpeg(label: str = "No video feed active — start webcam, video, or replay") -> bytes:
+    canvas = np.full((450, 800, 3), (15, 23, 42), dtype=np.uint8)
     cv2.putText(canvas, "INDOOR ASSET TRACKING", (230, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (56, 189, 248), 2)
     cv2.putText(canvas, label, (135, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (148, 163, 184), 2)
     ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-    return buf.tobytes() if ok else frame.tobytes()
+    if ok:
+        return buf.tobytes()
+    fallback_ok, fallback_buf = cv2.imencode(".jpg", np.zeros((450, 800, 3), dtype=np.uint8))
+    return fallback_buf.tobytes() if fallback_ok else b""
 
 
-def _capture_loop(mode: str, source: str | None) -> None:
+def _resolve_webcam_source(source: str | None) -> int:
+    if source is None or str(source).strip() == "":
+        return DEFAULT_WEBCAM_INDEX
+    raw = str(source).strip()
+    if not raw.isdigit():
+        raise HTTPException(status_code=400, detail=f"Invalid webcam index: {raw!r}")
+    return int(raw)
+
+
+def _resolve_video_path(source: str | None) -> Path:
+    if not source or not str(source).strip():
+        raise HTTPException(status_code=400, detail="Video path is required for mode='video'")
+    candidate = Path(source)
+    if not candidate.is_absolute():
+        candidate = REPO_ROOT / candidate
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(ALLOWED_VIDEO_DIR)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Video path must be inside {ALLOWED_VIDEO_DIR}") from exc
+    if not resolved.is_file():
+        raise HTTPException(status_code=400, detail=f"Video not found: {source}")
+    return resolved
+
+
+def _capture_loop(cap: cv2.VideoCapture, mode: str, tracker: Any | None) -> None:
     global _latest_jpeg
-    cap_src: int | str = 0 if mode == "webcam" else (source or "")
-    cap = cv2.VideoCapture(cap_src)
-    if not cap.isOpened():
-        with _frame_lock:
-            _latest_jpeg = _placeholder_jpeg(f"Failed to open source: {cap_src}")
-            _stream_state["running"] = False
-        return
-
     frame_id = 0
     try:
         while not _stop_event.is_set():
@@ -93,10 +251,41 @@ def _capture_loop(mode: str, source: str | None) -> None:
                     cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     continue
                 break
+
             frame_id += 1
-            # Overlay active tracked boxes if recent
+            now = time.time()
+
+            if tracker is not None:
+                try:
+                    tracked_assets, _ = tracker.track_frame(frame)
+                except Exception as exc:
+                    logger.warning("Tracker error on frame %d: %s", frame_id, exc)
+                    tracked_assets = []
+                with _frame_lock:
+                    for item in tracked_assets:
+                        tid = int(item["track_id"])
+                        existing = LATEST_ASSETS.get(tid, {})
+                        data = {
+                            "track_id": tid,
+                            "class_name": item["class_name"],
+                            "confidence": item["confidence"],
+                            "bbox": item["bbox"],
+                            "floor_xy": existing.get("floor_xy"),
+                            "zone": existing.get("zone"),
+                            "state": "present",
+                            "last_seen": now,
+                            "last_seen_wall": now,
+                            "frame_id": frame_id,
+                        }
+                        LATEST_ASSETS[tid] = data
+                        ALERTED_MISSING.discard(tid)
+                        ACTIVE_MISSING_ALERTS.pop(tid, None)
+                        _persist_asset_unlocked(tid, data)
+
             with _frame_lock:
-                assets_snapshot = list(LATEST_ASSETS.values())
+                _evaluate_missing_assets_unlocked()
+                assets_snapshot = [dict(a) for a in LATEST_ASSETS.values()]
+
             for a in assets_snapshot:
                 if a.get("state") == "missing":
                     continue
@@ -113,15 +302,18 @@ def _capture_loop(mode: str, source: str | None) -> None:
                         (56, 189, 248),
                         2,
                     )
+
             ok_jpg, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
             if ok_jpg:
                 with _frame_lock:
-                    _latest_jpeg = buf.tobytes()
+                    if not _stop_event.is_set():
+                        _latest_jpeg = buf.tobytes()
             time.sleep(0.03 if mode == "video" else 0.01)
     finally:
         cap.release()
         with _frame_lock:
             _stream_state["running"] = False
+            _stream_state["tracking_enabled"] = False
 
 
 def _stop_worker() -> None:
@@ -133,30 +325,52 @@ def _stop_worker() -> None:
     _stop_event.clear()
 
 
-def _evaluate_missing_assets(timeout_sec: float = MISSING_TIMEOUT_SEC) -> None:
+def _evaluate_missing_assets_unlocked(timeout_sec: float = MISSING_TIMEOUT_SEC) -> None:
     now = time.time()
+    to_evict: list[int] = []
+
     for track_id, asset in LATEST_ASSETS.items():
         last_seen_wall = asset.get("last_seen_wall", asset.get("last_seen", now))
         elapsed = now - float(last_seen_wall)
+        if elapsed > ASSET_EVICT_TIMEOUT_SEC:
+            to_evict.append(track_id)
+            continue
         if elapsed > timeout_sec:
             if asset.get("state") != "missing":
                 asset["state"] = "missing"
+                _persist_asset_unlocked(track_id, asset)
             if track_id not in ALERTED_MISSING:
                 ALERTED_MISSING.add(track_id)
-                RECENT_ALERTS.append(
-                    {
-                        "id": f"missing-{track_id}-{int(now * 1000)}",
-                        "type": "asset_missing",
-                        "severity": "warning",
-                        "track_id": track_id,
-                        "class_name": asset["class_name"],
-                        "zone": asset.get("zone"),
-                        "elapsed_sec": round(elapsed, 2),
-                        "timestamp": now,
-                        "acknowledged": False,
-                        "message": f"{asset['class_name']} (track #{track_id}) missing for {elapsed:.1f}s",
-                    }
-                )
+                alert = {
+                    "id": f"missing-{track_id}-{int(now * 1000)}",
+                    "type": "asset_missing",
+                    "severity": "warning",
+                    "track_id": track_id,
+                    "class_name": asset["class_name"],
+                    "zone": asset.get("zone"),
+                    "elapsed_sec": round(elapsed, 2),
+                    "timestamp": now,
+                    "acknowledged": False,
+                    "message": f"{asset['class_name']} (track #{track_id}) missing for {elapsed:.1f}s",
+                }
+                RECENT_ALERTS.append(alert)
+                ACTIVE_MISSING_ALERTS[track_id] = alert
+                _persist_alert_unlocked(alert)
+            elif track_id in ACTIVE_MISSING_ALERTS:
+                alert = ACTIVE_MISSING_ALERTS[track_id]
+                alert["elapsed_sec"] = round(elapsed, 2)
+                alert["message"] = f"{asset['class_name']} (track #{track_id}) missing for {elapsed:.1f}s"
+
+    for track_id in to_evict:
+        LATEST_ASSETS.pop(track_id, None)
+        ALERTED_MISSING.discard(track_id)
+        ACTIVE_MISSING_ALERTS.pop(track_id, None)
+        _delete_asset_unlocked(track_id)
+
+
+def _evaluate_missing_assets(timeout_sec: float = MISSING_TIMEOUT_SEC) -> None:
+    with _frame_lock:
+        _evaluate_missing_assets_unlocked(timeout_sec=timeout_sec)
 
 
 @app.get("/")
@@ -183,28 +397,51 @@ def set_video_source(req: VideoSourceRequest) -> dict[str, Any]:
     _stop_worker()
     if req.mode == "none":
         with _frame_lock:
-            _stream_state.update({"mode": "none", "source": None, "running": False})
+            _stream_state.update({"mode": "none", "source": None, "running": False, "tracking_enabled": False})
             _latest_jpeg = None
-        return _stream_state
+            return dict(_stream_state)
 
-    if req.mode == "video":
-        if not req.source or not Path(req.source).exists():
-            raise HTTPException(status_code=400, detail=f"Video not found: {req.source}")
+    if req.mode == "webcam":
+        cap_src: int | str = _resolve_webcam_source(req.source)
+        normalized_source = str(cap_src)
+    else:
+        resolved_path = _resolve_video_path(req.source)
+        cap_src = str(resolved_path)
+        normalized_source = str(resolved_path)
 
+    cap = cv2.VideoCapture(cap_src)
+    if not cap.isOpened():
+        cap.release()
+        with _frame_lock:
+            _latest_jpeg = _placeholder_jpeg(f"Failed to open source: {cap_src}")
+            _stream_state.update({"mode": "none", "source": None, "running": False, "tracking_enabled": False})
+        raise HTTPException(status_code=400, detail=f"Failed to open video source: {cap_src}")
+
+    tracker = _get_live_tracker()
     with _frame_lock:
-        _stream_state.update({"mode": req.mode, "source": req.source, "running": True})
+        _stream_state.update(
+            {
+                "mode": req.mode,
+                "source": normalized_source,
+                "running": True,
+                "tracking_enabled": tracker is not None,
+            }
+        )
+        state_copy = dict(_stream_state)
 
-    _worker_thread = threading.Thread(target=_capture_loop, args=(req.mode, req.source), daemon=True)
+    _worker_thread = threading.Thread(target=_capture_loop, args=(cap, req.mode, tracker), daemon=True)
     _worker_thread.start()
-    return _stream_state
+    return state_copy
 
 
 @app.post("/video/stop")
 def stop_video() -> dict[str, Any]:
+    global _latest_jpeg
     _stop_worker()
     with _frame_lock:
-        _stream_state.update({"mode": "none", "source": None, "running": False})
-    return _stream_state
+        _stream_state.update({"mode": "none", "source": None, "running": False, "tracking_enabled": False})
+        _latest_jpeg = None
+        return dict(_stream_state)
 
 
 @app.get("/video/stream")
@@ -212,11 +449,10 @@ def video_stream() -> StreamingResponse:
     def gen():
         while True:
             with _frame_lock:
-                jpg = _latest_jpeg if _latest_jpeg is not None else _placeholder_jpeg()
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
-            )
+                jpg = _latest_jpeg
+            if jpg is None:
+                jpg = _placeholder_jpeg()
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
             time.sleep(0.06)
 
     return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
@@ -225,44 +461,50 @@ def video_stream() -> StreamingResponse:
 @app.post("/frames")
 def ingest_frame(payload: FramePayload) -> dict[str, int]:
     now = time.time()
-    for asset in payload.assets:
-        data = asset.model_dump()
-        data["state"] = "present"
-        data["last_seen"] = payload.timestamp
-        data["last_seen_wall"] = now
-        data["frame_id"] = payload.frame_id
-        LATEST_ASSETS[asset.track_id] = data
-        ALERTED_MISSING.discard(asset.track_id)
-
-    _evaluate_missing_assets()
+    with _frame_lock:
+        for asset in payload.assets:
+            data = asset.model_dump()
+            data["state"] = "present"
+            data["last_seen"] = payload.timestamp
+            data["last_seen_wall"] = now
+            data["frame_id"] = payload.frame_id
+            LATEST_ASSETS[asset.track_id] = data
+            ALERTED_MISSING.discard(asset.track_id)
+            ACTIVE_MISSING_ALERTS.pop(asset.track_id, None)
+            _persist_asset_unlocked(asset.track_id, data)
+        _evaluate_missing_assets_unlocked()
     return {"ingested": len(payload.assets)}
 
 
 @app.get("/assets")
 def list_assets(timeout_sec: float = Query(default=MISSING_TIMEOUT_SEC, gt=0)) -> list[dict[str, Any]]:
-    _evaluate_missing_assets(timeout_sec=timeout_sec)
-    return list(LATEST_ASSETS.values())
+    with _frame_lock:
+        _evaluate_missing_assets_unlocked(timeout_sec=timeout_sec)
+        return [dict(a) for a in LATEST_ASSETS.values()]
 
 
 @app.get("/assets/{track_id}")
 def get_asset(track_id: int) -> dict[str, Any]:
-    _evaluate_missing_assets()
-    asset = LATEST_ASSETS.get(track_id)
-    if asset is None:
-        raise HTTPException(status_code=404, detail=f"Asset track_id {track_id} not found")
-    return asset
+    with _frame_lock:
+        _evaluate_missing_assets_unlocked()
+        asset = LATEST_ASSETS.get(track_id)
+        if asset is None:
+            raise HTTPException(status_code=404, detail=f"Asset track_id {track_id} not found")
+        return dict(asset)
 
 
 @app.get("/export/assets.csv")
 def export_assets_csv() -> StreamingResponse:
-    _evaluate_missing_assets()
+    with _frame_lock:
+        _evaluate_missing_assets_unlocked()
+        assets_snapshot = [dict(a) for a in LATEST_ASSETS.values()]
     buf = io.StringIO()
     writer = csv.DictWriter(
         buf,
         fieldnames=["track_id", "class_name", "confidence", "state", "zone", "floor_x", "floor_y", "frame_id", "last_seen"],
     )
     writer.writeheader()
-    for a in LATEST_ASSETS.values():
+    for a in assets_snapshot:
         xy = a.get("floor_xy") or {}
         writer.writerow(
             {
@@ -286,24 +528,30 @@ def export_assets_csv() -> StreamingResponse:
 
 @app.delete("/reset")
 def reset_state() -> dict[str, int]:
-    cleared_assets = len(LATEST_ASSETS)
-    cleared_alerts = len(RECENT_ALERTS)
-    LATEST_ASSETS.clear()
-    RECENT_ALERTS.clear()
-    ALERTED_MISSING.clear()
-    return {"cleared_assets": cleared_assets, "cleared_alerts": cleared_alerts}
+    with _frame_lock:
+        cleared_assets = len(LATEST_ASSETS)
+        cleared_alerts = len(RECENT_ALERTS)
+        LATEST_ASSETS.clear()
+        RECENT_ALERTS.clear()
+        ALERTED_MISSING.clear()
+        ACTIVE_MISSING_ALERTS.clear()
+        _clear_db_unlocked()
+        return {"cleared_assets": cleared_assets, "cleared_alerts": cleared_alerts}
 
 
 @app.get("/alerts")
 def list_alerts(timeout_sec: float = Query(default=MISSING_TIMEOUT_SEC, gt=0)) -> list[dict[str, Any]]:
-    _evaluate_missing_assets(timeout_sec=timeout_sec)
-    return RECENT_ALERTS
+    with _frame_lock:
+        _evaluate_missing_assets_unlocked(timeout_sec=timeout_sec)
+        return [dict(al) for al in RECENT_ALERTS]
 
 
 @app.post("/alerts/{alert_id}/ack")
 def ack_alert(alert_id: str) -> dict[str, Any]:
-    for al in RECENT_ALERTS:
-        if al["id"] == alert_id:
-            al["acknowledged"] = True
-            return al
+    with _frame_lock:
+        for al in RECENT_ALERTS:
+            if al["id"] == alert_id:
+                al["acknowledged"] = True
+                _persist_alert_unlocked(al)
+                return dict(al)
     raise HTTPException(status_code=404, detail="Alert not found")
