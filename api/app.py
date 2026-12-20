@@ -209,9 +209,9 @@ def _get_live_tracker() -> Any | None:
 
 @lru_cache(maxsize=8)
 def _placeholder_jpeg(label: str = "No video feed active — start webcam, video, or replay") -> bytes:
-    canvas = np.full((450, 800, 3), (15, 23, 42), dtype=np.uint8)
-    cv2.putText(canvas, "INDOOR ASSET TRACKING", (230, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (56, 189, 248), 2)
-    cv2.putText(canvas, label, (135, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (148, 163, 184), 2)
+    canvas = np.full((450, 800, 3), (42, 23, 15), dtype=np.uint8)
+    cv2.putText(canvas, "INDOOR ASSET TRACKING", (230, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (248, 189, 56), 2)
+    cv2.putText(canvas, label, (135, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (184, 163, 148), 2)
     ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
     if ok:
         return buf.tobytes()
@@ -296,14 +296,14 @@ def _capture_loop(cap: cv2.VideoCapture, mode: str, tracker: Any | None) -> None
                 b = a.get("bbox") or {}
                 x1, y1, x2, y2 = int(b.get("x1", 0)), int(b.get("y1", 0)), int(b.get("x2", 0)), int(b.get("y2", 0))
                 if x2 > x1 and y2 > y1:
-                    cv2.rectangle(frame, (x1, y1), (x2, y2), (56, 189, 248), 2)
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), (248, 189, 56), 2)
                     cv2.putText(
                         frame,
                         f"#{a['track_id']} {a['class_name']} {a['confidence']:.2f}",
                         (x1, max(20, y1 - 8)),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.55,
-                        (56, 189, 248),
+                        (248, 189, 56),
                         2,
                     )
 
