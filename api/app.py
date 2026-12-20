@@ -253,6 +253,8 @@ def _capture_loop(cap: cv2.VideoCapture, mode: str, tracker: Any | None) -> None
             if not ok:
                 if mode == "video":
                     cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    if tracker is not None and hasattr(tracker, "reset"):
+                        tracker.reset()
                     continue
                 break
 
@@ -422,6 +424,8 @@ def set_video_source(req: VideoSourceRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Failed to open video source: {cap_src}")
 
     tracker = _get_live_tracker()
+    if tracker is not None and hasattr(tracker, "reset"):
+        tracker.reset()
     with _frame_lock:
         _stream_state.update(
             {

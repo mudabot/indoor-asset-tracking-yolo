@@ -5,6 +5,8 @@ from typing import Any
 import numpy as np
 from ultralytics import YOLO
 
+from tracking.detector import resolve_class_ids
+
 
 class AssetTracker:
     """Multi-object tracker (ByteTrack / BoT-SORT) via Ultralytics model.track()."""
@@ -15,48 +17,44 @@ class AssetTracker:
         tracker_cfg: str = "bytetrack.yaml",
         conf_threshold: float = 0.35,
         target_classes: list[str | int] | None = None,
+        device: str | None = None,
+        imgsz: int | None = None,
     ) -> None:
         self.model = YOLO(model_path)
         self.tracker_cfg = tracker_cfg
         self.conf_threshold = conf_threshold
-        self.class_ids: list[int] | None = self._resolve_class_ids(target_classes)
-        self.allowed_ids: set[int] | None = (
-            set(self.class_ids) if self.class_ids is not None else None
-        )
+        self.device = device
+        self.imgsz = imgsz
+        self.class_ids: list[int] | None = resolve_class_ids(self.model.names, target_classes)
 
-    def _resolve_class_ids(
-        self, target_classes: list[str | int] | None
-    ) -> list[int] | None:
-        if not target_classes:
-            return None
-
-        name_to_id = {
-            str(name).lower(): int(cls_id) for cls_id, name in self.model.names.items()
-        }
-        resolved: list[int] = []
-
-        for item in target_classes:
-            if isinstance(item, int):
-                resolved.append(item)
-            elif str(item).isdigit():
-                resolved.append(int(str(item)))
-            else:
-                cls_id = name_to_id.get(str(item).strip().lower())
-                if cls_id is not None:
-                    resolved.append(cls_id)
-
-        return resolved or None
+    def reset(self) -> None:
+        """Reset internal ByteTrack/BoT-SORT state when switching or looping videos."""
+        predictor = getattr(self.model, "predictor", None)
+        if predictor is None:
+            return
+        trackers = getattr(predictor, "trackers", None)
+        if trackers:
+            for trk in trackers:
+                if hasattr(trk, "reset"):
+                    trk.reset()
+        predictor.trackers = []
 
     def track_frame(self, frame: np.ndarray) -> tuple[list[dict[str, Any]], Any]:
         """Detect and track assets across frames, returning persistent track IDs and result."""
-        results = self.model.track(
-            source=frame,
-            tracker=self.tracker_cfg,
-            conf=self.conf_threshold,
-            classes=self.class_ids,
-            persist=True,
-            verbose=False,
-        )
+        kwargs: dict[str, Any] = {
+            "source": frame,
+            "tracker": self.tracker_cfg,
+            "conf": self.conf_threshold,
+            "classes": self.class_ids,
+            "persist": True,
+            "verbose": False,
+        }
+        if self.device is not None:
+            kwargs["device"] = self.device
+        if self.imgsz is not None:
+            kwargs["imgsz"] = self.imgsz
+
+        results = self.model.track(**kwargs)
         res = results[0]
         tracked_assets: list[dict[str, Any]] = []
 
@@ -75,8 +73,6 @@ class AssetTracker:
         for box, conf, cls_id, track_id in zip(boxes, confs, cls_ids, track_ids):
             if track_id is None:
                 continue
-            if self.allowed_ids is not None and int(cls_id) not in self.allowed_ids:
-                continue
 
             class_name = self.model.names.get(int(cls_id), str(cls_id))
             x1, y1, x2, y2 = [round(float(v), 2) for v in box]
@@ -86,6 +82,7 @@ class AssetTracker:
                     "class_name": class_name,
                     "confidence": round(float(conf), 3),
                     "bbox": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+                    "anchor_xy": {"x": round((x1 + x2) / 2.0, 2), "y": y2},
                 }
             )
 
