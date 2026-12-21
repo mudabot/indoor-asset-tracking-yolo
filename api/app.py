@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Indoor Asset Tracking — Module 4 API")
+app = FastAPI(title="VIALIS — Vision-Based Indoor Asset Localization & Intelligent System")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "ui"
@@ -210,7 +210,7 @@ def _get_live_tracker() -> Any | None:
 @lru_cache(maxsize=8)
 def _placeholder_jpeg(label: str = "No video feed active — start webcam, video, or replay") -> bytes:
     canvas = np.full((450, 800, 3), (42, 23, 15), dtype=np.uint8)
-    cv2.putText(canvas, "INDOOR ASSET TRACKING", (230, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (248, 189, 56), 2)
+    cv2.putText(canvas, "VIALIS", (230, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (248, 189, 56), 2)
     cv2.putText(canvas, label, (135, 240), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (184, 163, 148), 2)
     ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
     if ok:

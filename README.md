@@ -1,4 +1,6 @@
-# indoor-asset-tracking-yolo
+# VIALIS (`indoor-asset-tracking-yolo`)
+
+**Vision-Based Indoor Asset Localization & Intelligent System**
 
 Indoor/classroom asset tracking system combining Ultralytics YOLO + ByteTrack (Module 1) with a FastAPI backend and operator dashboard (Module 4).
 
