@@ -3,87 +3,135 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Indoor Asset Tracking — Operator Dashboard</title>
+  <title>Locus | Indoor asset tracking</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header>
-    <div>
-      <h1>Indoor Asset Tracking — Operator Dashboard</h1>
-      <div class="meta" id="status">Polling every 1.5s…</div>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="12" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M17 2v30M2 17h30" stroke="#fff" stroke-width="2"/><circle cx="17" cy="17" r="4.5" fill="#2f5bff"/></svg>
+      <div><div class="brand-name">Locus</div><div class="brand-sub">Indoor asset tracking</div></div>
     </div>
-    <div class="controls">
-      <label class="meta">Room W×L (m):
-        <input id="roomW" type="number" value="8" min="1" step="0.5" style="width:62px" />
-        <input id="roomL" type="number" value="6" min="1" step="0.5" style="width:62px" />
-      </label>
-      <button id="pauseBtn" type="button">Pause Poll</button>
-      <button id="refreshBtn" type="button">Refresh</button>
-      <button id="exportBtn" type="button">Export CSV</button>
-      <button id="resetBtn" type="button" class="danger">Reset State</button>
+    <nav class="nav" id="nav">
+      <button type="button" class="nav-item active" data-view="map"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>Live map</button>
+      <button type="button" class="nav-item" data-view="cameras"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="12" cy="12" r="3.5"/></svg>Cameras</button>
+      <button type="button" class="nav-item" data-view="alerts"><svg viewBox="0 0 24 24"><path d="M4 18Q4 5 12 5Q20 5 20 18Z"/><path d="M9 21h6"/></svg>Alerts<span class="nav-badge" id="navAlertBadge" hidden>0</span></button>
+      <button type="button" class="nav-item" disabled title="Planned: floor-plan homography (Module 2)"><svg viewBox="0 0 24 24"><path d="M1 12h22M12 1v22"/><circle cx="12" cy="12" r="6"/></svg>Calibration<span class="nav-soon">Soon</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="side-foot-title">Video feed</div>
+      <div class="side-foot-row"><span class="dot" id="feedDot"></span><span id="sideFeed">Stopped</span></div>
+      <div class="side-foot-meta" id="sideModel">YOLO not running</div>
     </div>
-  </header>
+  </aside>
 
-  <div id="errorBanner" class="error-banner"></div>
+  <main class="main">
+    <header class="top">
+      <div>
+        <h1 id="viewTitle">Live map</h1>
+        <p class="sub" id="status">Polling every 1.5s…</p>
+      </div>
+      <div class="actions">
+        <button id="pauseBtn" type="button" class="btn">Pause poll</button>
+        <button id="refreshBtn" type="button" class="btn">Refresh</button>
+        <button id="exportBtn" type="button" class="btn">Export CSV</button>
+        <button id="resetBtn" type="button" class="btn btn-danger">Reset state</button>
+      </div>
+    </header>
 
-  <div class="toolbar">
-    <span class="meta">Feed:</span>
-    <button id="webcamBtn" type="button" class="primary">Webcam</button>
-    <input id="videoPath" type="text" placeholder="data/raw_videos/classroom_test.mp4" style="min-width:250px; flex:1;" />
-    <button id="loadVideoBtn" type="button">Load Video</button>
-    <button id="stopFeedBtn" type="button" class="danger">Stop Feed</button>
-    <span class="divider"></span>
-    <span class="meta">Filters:</span>
-    <select id="filterClass">
-      <option value="">All classes</option>
-      <option value="laptop">laptop</option>
-      <option value="chair">chair</option>
-      <option value="person">person</option>
-      <option value="book">book</option>
-    </select>
-    <select id="filterState">
-      <option value="">All states</option>
-      <option value="present">present</option>
-      <option value="missing">missing</option>
-    </select>
-    <input id="filterSearch" type="text" placeholder="Search ID or zone…" style="width:160px;" />
-  </div>
+    <div id="errorBanner" class="error-banner" role="alert"></div>
 
-  <div class="grid">
-    <div class="stack">
-      <div class="card">
-        <div class="card-head">
-          <h2>Live Video Feed</h2>
-          <span class="meta" id="videoStatus">mode: none · stopped</span>
+    <!-- LIVE MAP -->
+    <section class="view active" id="view-map">
+      <div class="map-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2>Floor plan</h2>
+            <div class="legend">
+              <span><i class="dot ok"></i>Present</span>
+              <span><i class="dot bad"></i>Missing</span>
+            </div>
+            <label class="room-size">Room (m)
+              <input id="roomW" type="number" value="8" min="1" step="0.5" aria-label="Room width in metres" />
+              <span>×</span>
+              <input id="roomL" type="number" value="6" min="1" step="0.5" aria-label="Room length in metres" />
+            </label>
+          </div>
+          <canvas id="floorCanvas" width="1760" height="1240"></canvas>
+          <p class="note" id="mapNote"></p>
         </div>
-        <img id="videoStream" class="video-feed" src="/video/stream" alt="Live video stream" />
-      </div>
 
-      <div class="card">
-        <h2>Mapped Assets (Homography Active)</h2>
-        <canvas id="floorCanvas" width="800" height="500"></canvas>
-      </div>
-    </div>
-
-    <div class="stack">
-      <div class="card">
-        <div class="card-head">
-          <h2>Tracked Assets</h2>
-          <span class="meta" id="assetCount">0 shown</span>
+        <div class="card assets-card">
+          <div class="card-head">
+            <h2>Assets</h2>
+            <span class="sub" id="assetCount">0 shown</span>
+          </div>
+          <div class="stats">
+            <div class="stat ok"><b id="sumPresent">0</b><span>Present</span></div>
+            <div class="stat bad"><b id="sumMissing">0</b><span>Missing</span></div>
+            <div class="stat neutral"><b id="sumTotal">0</b><span>Total</span></div>
+          </div>
+          <div class="filters">
+            <select id="filterClass" aria-label="Filter by class">
+              <option value="">All classes</option>
+              <option value="laptop">laptop</option>
+              <option value="chair">chair</option>
+              <option value="person">person</option>
+              <option value="book">book</option>
+            </select>
+            <select id="filterState" aria-label="Filter by state">
+              <option value="">All states</option>
+              <option value="present">present</option>
+              <option value="missing">missing</option>
+            </select>
+            <input id="filterSearch" type="text" placeholder="Search ID or zone" aria-label="Search assets" />
+          </div>
+          <ul id="unmappedList" class="rows"></ul>
         </div>
-        <ul id="unmappedList"></ul>
       </div>
+    </section>
 
-      <div class="card">
-        <div class="card-head">
-          <h2>Recent Alerts</h2>
-          <span class="meta" id="alertCount">0 total</span>
+    <!-- CAMERAS -->
+    <section class="view" id="view-cameras">
+      <div class="card feed-card">
+        <div class="feed-wrap">
+          <img id="videoStream" class="video-feed" src="/video/stream" alt="Live video stream with detections" />
+          <div class="feed-bar"><i class="rec" id="recDot"></i><b>Live feed</b><span id="videoStatus">mode: none · stopped</span></div>
         </div>
-        <ul id="alertsList"></ul>
+        <div class="feed-controls">
+          <button id="webcamBtn" type="button" class="btn btn-primary">Use webcam</button>
+          <input id="videoPath" type="text" placeholder="data/raw_videos/classroom_test.mp4" />
+          <button id="loadVideoBtn" type="button" class="btn">Load video</button>
+          <button id="stopFeedBtn" type="button" class="btn btn-danger">Stop feed</button>
+        </div>
       </div>
-    </div>
-  </div>
+      <div class="tiles">
+        <div class="tile"><b id="tMode">none</b><span>Source</span></div>
+        <div class="tile"><b id="tRun">Stopped</b><span>Stream</span></div>
+        <div class="tile"><b id="tYolo">Off</b><span>YOLO detection</span></div>
+        <div class="tile"><b id="tTracks">0</b><span>Tracks active</span></div>
+      </div>
+    </section>
 
-  <script src="/static/app.js"></script>
+    <!-- ALERTS -->
+    <section class="view" id="view-alerts">
+      <div class="kpis">
+        <div class="kpi bad"><b id="kOpen">0</b><span>Open alerts</span></div>
+        <div class="kpi warn"><b id="kMissing">0</b><span>Assets missing</span></div>
+        <div class="kpi blue"><b id="kConf">–</b><span>Average detection confidence</span></div>
+        <div class="kpi ok"><b id="kTotal">0</b><span>Alerts since reset</span></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Alerts</h2><span class="sub" id="alertCount">0 total</span></div>
+        <ul id="alertsList" class="alerts"></ul>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
 </body>
 </html>

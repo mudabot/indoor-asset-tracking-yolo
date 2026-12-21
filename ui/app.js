@@ -46,86 +46,184 @@ function applyFilters(assets) {
   });
 }
 
+const TEAL = "#0e9f86", RED = "#d93b5a", INK = "#10243b";
+const TITLES = { map: "Live map", cameras: "Cameras", alerts: "Alerts" };
+let lastVideo = null;
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawGlyph(cls, px, py, missing) {
+  const col = missing ? RED : TEAL;
+  const fill = missing ? "#fff7f8" : "#ddf3ee";
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.lineWidth = 2.6;
+  ctx.strokeStyle = col;
+  ctx.fillStyle = fill;
+  ctx.setLineDash(missing ? [6, 5] : []);
+  if (cls === "person") {
+    ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  } else if (cls === "laptop") {
+    rr(-20, -13, 40, 26, 6); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-20, 5); ctx.lineTo(20, 5); ctx.stroke();
+  } else if (cls === "book") {
+    rr(-12, -17, 24, 34, 5); ctx.fill(); ctx.stroke();
+  } else {
+    rr(-26, -22, 52, 52, 11); ctx.fill(); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = col;
+    rr(-26, -34, 52, 13, 6.5); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawTag(text, cx, cy, col) {
+  ctx.font = "600 13px 'DM Sans', sans-serif";
+  const w = ctx.measureText(text).width + 38;
+  const x = cx - w / 2;
+  rr(x, cy - 13, w, 26, 13);
+  ctx.fillStyle = "#fff"; ctx.fill();
+  ctx.lineWidth = 1.6; ctx.strokeStyle = col; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x + 14, cy, 4.5, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+  ctx.fillStyle = INK; ctx.textAlign = "left";
+  ctx.fillText(text, x + 25, cy + 4.5);
+}
+
 function drawFloor(assets) {
   const roomW = Math.max(1, parseFloat(document.getElementById("roomW").value) || 8);
   const roomL = Math.max(1, parseFloat(document.getElementById("roomL").value) || 6);
-  const pad = 40;
-  const drawW = canvas.width - pad * 2;
-  const drawH = canvas.height - pad * 2;
+  const W = canvas.width / 2, H = canvas.height / 2;   // logical size (canvas is 2x for sharpness)
+  const m = 6, wallL = 22, wallT = 18;
+  const x0 = m + wallL, y0 = m + wallT, x1 = W - m - 3, y1 = H - m - 3;
+  const dw = x1 - x0, dh = y1 - y0;
 
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(2, 0, 0, 2, 0, 0);
+  ctx.clearRect(0, 0, W, H);
 
-  ctx.strokeStyle = "#1e293b";
-  ctx.lineWidth = 1;
-  for (let x = 0; x <= roomW; x++) {
-    const px = pad + (x / roomW) * drawW;
-    ctx.beginPath(); ctx.moveTo(px, pad); ctx.lineTo(px, pad + drawH); ctx.stroke();
+  // floor + 1 m grid
+  ctx.fillStyle = "#f9fafb"; ctx.fillRect(x0, y0, dw, dh);
+  ctx.strokeStyle = "#e4e9ee"; ctx.lineWidth = 1;
+  for (let x = 1; x < roomW; x++) { const px = x0 + (x / roomW) * dw; ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y1); ctx.stroke(); }
+  for (let y = 1; y < roomL; y++) { const py = y1 - (y / roomL) * dh; ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x1, py); ctx.stroke(); }
+
+  // window wall (top)
+  ctx.fillStyle = "#9cc3e6"; ctx.fillRect(m, m, W - 2 * m, wallT);
+  const panes = 6, pw = dw / panes;
+  for (let i = 0; i < panes; i++) {
+    const g = ctx.createLinearGradient(0, m, 0, m + wallT);
+    g.addColorStop(0, "#f2f8ff"); g.addColorStop(1, "#b8d4ee");
+    ctx.fillStyle = g; rr(x0 + i * pw + 14, m + 3, pw - 28, wallT - 6, 3); ctx.fill();
   }
-  for (let y = 0; y <= roomL; y++) {
-    const py = pad + drawH - (y / roomL) * drawH;
-    ctx.beginPath(); ctx.moveTo(pad, py); ctx.lineTo(pad + drawW, py); ctx.stroke();
-  }
+  // wood-panelled wall (left)
+  const wg = ctx.createLinearGradient(m, 0, m + wallL, 0);
+  wg.addColorStop(0, "#b07c52"); wg.addColorStop(1, "#8a5c39");
+  ctx.fillStyle = wg; ctx.fillRect(m, m + wallT, wallL, H - 2 * m - wallT);
+  ctx.strokeStyle = "#6e4629"; ctx.lineWidth = 1.2;
+  for (let y = m + wallT + 6; y < H - m; y += 22) { ctx.beginPath(); ctx.moveTo(m, y); ctx.lineTo(m + wallL, y); ctx.stroke(); }
+  // right + bottom walls
+  ctx.strokeStyle = "#3a4a5c"; ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.moveTo(m, H - m); ctx.lineTo(W - m, H - m); ctx.lineTo(W - m, m); ctx.stroke();
 
-  ctx.strokeStyle = "#64748b";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(pad, pad, drawW, drawH);
+  // scale bar (1 m)
+  const mpx = dw / roomW;
+  ctx.strokeStyle = INK; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x0 + 14, y1 - 14); ctx.lineTo(x0 + 14 + mpx, y1 - 14); ctx.stroke();
+  ctx.fillStyle = INK; ctx.font = "600 12.5px 'DM Sans', sans-serif"; ctx.textAlign = "left";
+  ctx.fillText("1 m", x0 + 22 + mpx, y1 - 10);
 
+  // assets
+  let drawn = 0;
   for (const a of assets) {
     if (!a.floor_xy || typeof a.floor_xy.x !== "number" || typeof a.floor_xy.y !== "number") continue;
-    const fx = clamp(a.floor_xy.x, 0, roomW);
-    const fy = clamp(a.floor_xy.y, 0, roomL);
-    const px = pad + (fx / roomW) * drawW;
-    const py = pad + drawH - (fy / roomL) * drawH;
-
-    ctx.beginPath();
-    ctx.arc(px, py, 9, 0, Math.PI * 2);
-    ctx.fillStyle = a.state === "missing" ? "#f59e0b" : "#38bdf8";
-    ctx.fill();
-
-    ctx.fillStyle = "#e2e8f0";
-    ctx.font = "12px sans-serif";
-    ctx.fillText(`#${a.track_id} ${a.class_name}`, px + 12, py + 4);
+    const px = x0 + (clamp(a.floor_xy.x, 0, roomW) / roomW) * dw;
+    const py = y1 - (clamp(a.floor_xy.y, 0, roomL) / roomL) * dh;
+    const missing = a.state === "missing";
+    drawGlyph(a.class_name, px, py, missing);
+    const conf = Number(a.confidence);
+    const label = `${a.class_name} #${a.track_id}` + (missing ? "  missing" : (isFinite(conf) ? `  ${conf.toFixed(2)}` : ""));
+    drawTag(label, px, py - 50, missing ? RED : TEAL);
+    drawn++;
   }
+  const unmapped = assets.length - drawn;
+  document.getElementById("mapNote").textContent = !assets.length
+    ? "No assets yet. Start a feed or replay sample data to see them here."
+    : (unmapped ? `${unmapped} asset${unmapped > 1 ? "s" : ""} not on the map yet (no floor position). They are still listed on the right.` : "");
 }
+
+const ICONS = {
+  chair: '<path d="M7 3h10v7H7zM6 10h12v5H6zM8 15v6M16 15v6"/>',
+  laptop: '<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 20h20"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 5-6 8-6s7 1 8 6"/>',
+  book: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11"/>',
+  _: '<rect x="5" y="5" width="14" height="14" rx="3"/>',
+};
 
 function renderLast() {
   const filtered = applyFilters(lastAssets);
   drawFloor(filtered);
 
+  const present = lastAssets.filter(a => a.state !== "missing").length;
+  const missing = lastAssets.length - present;
+  document.getElementById("sumPresent").textContent = present;
+  document.getElementById("sumMissing").textContent = missing;
+  document.getElementById("sumTotal").textContent = lastAssets.length;
+  document.getElementById("tTracks").textContent = present;
+  document.getElementById("kMissing").textContent = missing;
+  const confs = lastAssets.map(a => Number(a.confidence)).filter(v => isFinite(v) && v > 0);
+  document.getElementById("kConf").textContent = confs.length ? (confs.reduce((s, v) => s + v, 0) / confs.length).toFixed(2) : "–";
+
   const uList = document.getElementById("unmappedList");
   document.getElementById("assetCount").textContent = `${filtered.length} shown`;
   uList.innerHTML = filtered.length
     ? filtered.map(a => {
-        const stateClass = a.state === "missing" ? "missing" : "present";
-        const xyText = a.floor_xy
-          ? `(${Number(a.floor_xy.x).toFixed(2)}, ${Number(a.floor_xy.y).toFixed(2)})`
-          : "unmapped";
+        const miss = a.state === "missing";
+        const xyText = a.floor_xy ? `${Number(a.floor_xy.x).toFixed(1)}, ${Number(a.floor_xy.y).toFixed(1)} m` : "not mapped";
         return `
-          <li>
-            <div class="item-body">
-              <strong>#${esc(a.track_id)} ${esc(a.class_name)}</strong>
-              <span class="badge ${stateClass}">${esc(a.state)}</span>
-              <div class="meta">conf ${esc(a.confidence)} · frame ${esc(a.frame_id)} · zone ${esc(a.zone ?? "none")} · ${esc(xyText)}</div>
+          <li class="row ${miss ? "is-missing" : ""}">
+            <div class="glyph"><svg viewBox="0 0 24 24">${ICONS[a.class_name] || ICONS._}</svg></div>
+            <div class="row-body">
+              <div class="row-name">${esc(a.class_name)} #${esc(a.track_id)}</div>
+              <div class="row-sub">conf ${esc(a.confidence)} · zone ${esc(a.zone ?? "none")} · ${esc(xyText)}</div>
             </div>
-          </li>
-        `;
+            <span class="chip ${miss ? "bad" : "ok"}">${miss ? "Missing" : "Present"}</span>
+          </li>`;
       }).join("")
-    : `<li><span class="meta">No matching assets</span></li>`;
+    : `<li class="empty">No matching assets</li>`;
+
+  const open = lastAlerts.filter(al => !al.acknowledged).length;
+  document.getElementById("kOpen").textContent = open;
+  document.getElementById("kTotal").textContent = lastAlerts.length;
+  const badge = document.getElementById("navAlertBadge");
+  badge.textContent = open; badge.hidden = open === 0;
 
   const aList = document.getElementById("alertsList");
-  document.getElementById("alertCount").textContent = `${lastAlerts.length} total`;
+  document.getElementById("alertCount").textContent = `${open} open, ${lastAlerts.length} total`;
   aList.innerHTML = lastAlerts.length
     ? [...lastAlerts].reverse().map(al => `
-        <li>
-          <div class="item-body">
-            <strong>${esc(al.message)}</strong>
-            ${al.acknowledged ? `<span class="badge acked">acked</span>` : ""}
-            <div class="meta">${esc(al.type)} · ${esc(al.severity)} · ${esc(al.elapsed_sec)}s</div>
+        <li class="alert sev-${esc(al.severity)} ${al.acknowledged ? "done" : ""}">
+          <div class="alert-ico"><i></i></div>
+          <div class="alert-body">
+            <div class="alert-title">${esc(al.message)}</div>
+            <div class="alert-sub">${esc(al.type)} · ${esc(al.severity)} · ${esc(al.elapsed_sec)}s</div>
           </div>
-          ${al.acknowledged ? "" : `<button type="button" data-alert-id="${esc(al.id)}">Ack</button>`}
-        </li>
-      `).join("")
-    : `<li><span class="meta">No alerts</span></li>`;
+          ${al.acknowledged ? `<span class="resolved">Acknowledged</span>` : `<button type="button" class="btn" data-alert-id="${esc(al.id)}">Acknowledge</button>`}
+        </li>`).join("")
+    : `<li class="empty">No alerts. Everything is where it should be.</li>`;
+}
+
+function setView(name) {
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${name}`));
+  document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+  document.getElementById("viewTitle").textContent = TITLES[name];
+  if (name === "map") renderLast();
 }
 
 async function refreshVideoStatus() {
@@ -133,9 +231,17 @@ async function refreshVideoStatus() {
     const res = await fetch("/video/status");
     if (!res.ok) return;
     const st = await res.json();
+    lastVideo = st;
     const tracking = st.tracking_enabled ? " · YOLO active" : "";
     document.getElementById("videoStatus").textContent =
       `mode: ${st.mode} · ${st.running ? "running" : "stopped"}${tracking}`;
+    document.getElementById("recDot").classList.toggle("live", !!st.running);
+    document.getElementById("feedDot").classList.toggle("live", !!st.running);
+    document.getElementById("sideFeed").textContent = st.running ? `Running (${st.mode})` : "Stopped";
+    document.getElementById("sideModel").textContent = st.tracking_enabled ? "YOLO detection on" : "YOLO not running";
+    document.getElementById("tMode").textContent = st.mode;
+    document.getElementById("tRun").textContent = st.running ? "Running" : "Stopped";
+    document.getElementById("tYolo").textContent = st.tracking_enabled ? "On" : "Off";
   } catch (_) {}
 }
 
@@ -164,8 +270,8 @@ async function refreshAll() {
 function togglePoll() {
   pollPaused = !pollPaused;
   const btn = document.getElementById("pauseBtn");
-  btn.textContent = pollPaused ? "Resume Poll" : "Pause Poll";
-  btn.classList.toggle("primary", pollPaused);
+  btn.textContent = pollPaused ? "Resume poll" : "Pause poll";
+  btn.classList.toggle("on", pollPaused);
   document.getElementById("status").textContent = pollPaused
     ? "Polling paused"
     : "Resuming poll…";
@@ -247,6 +353,10 @@ document.getElementById("stopFeedBtn").addEventListener("click", stopFeed);
 document.getElementById("filterClass").addEventListener("change", renderLast);
 document.getElementById("filterState").addEventListener("change", renderLast);
 document.getElementById("filterSearch").addEventListener("input", renderLast);
+document.getElementById("nav").addEventListener("click", (e) => {
+  const b = e.target.closest(".nav-item[data-view]");
+  if (b) setView(b.dataset.view);
+});
 document.getElementById("alertsList").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-alert-id]");
   if (btn) ackAlert(btn.dataset.alertId);
