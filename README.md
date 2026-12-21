@@ -1,13 +1,23 @@
-# VIALIS (`indoor-asset-tracking-yolo`)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="ui/assets/vialis-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="ui/assets/vialis-logo-light.svg" />
+    <img src="ui/assets/vialis-logo-dark.svg" alt="VIALIS Logo" width="320" />
+  </picture>
+</p>
 
-**Vision-Based Indoor Asset Localization & Intelligent System**
-
-Indoor/classroom asset tracking system combining Ultralytics YOLO + ByteTrack (Module 1) with a FastAPI backend and operator dashboard (Module 4).
+<h1 align="center">VIALIS</h1>
+<p align="center"><strong>Vision-Based Indoor Asset Localization & Intelligent System</strong><br/>Indoor/classroom asset tracking with Ultralytics YOLO + ByteTrack and a FastAPI operator dashboard.</p>
 
 ## Status
-- **Module 1 (`tracking/`):** YOLO detection + ByteTrack/BoT-SORT multi-object tracking.
-- **Module 4 (`api/`, `ui/`):** FastAPI API (13 endpoints, SQLite persistence, live tracking hook) and split HTML/CSS/JS operator dashboard.
-- **Planned:** Module 2 (`localization/` — floor-plan homography), Module 3 (`prediction/` — trajectory & dwell-time forecasting).
+- **Module 1 (`tracking/`):** YOLO detection + ByteTrack/BoT-SORT tracking with strict class resolution (`resolve_class_ids`), tracker `reset()`, bottom-center `anchor_xy` points, JSONL/API CLI streaming (`--output`, `--api-url`), `--device`/`--imgsz`/`--frame-stride` flags, and unit tests (`tests/test_tracking.py`).
+- **Module 4 (`api/`, `ui/`):** FastAPI API (13 endpoints, live `AssetTracker` hook, SQLite persistence, thread-safe state, path validation) and **VIALIS** split HTML/CSS/JS dashboard with reusable vector SVG logo assets (`ui/assets/`).
+- **Planned:** Module 2 (`localization/` — floor-plan homography & Calibration tab), Module 3 (`prediction/` — trajectory & dwell-time forecasting).
+
+## Brand Assets (`ui/assets/`)
+- `vialis-icon.svg` — Square app icon & browser favicon
+- `vialis-logo-light.svg` — Vertical lockup for light backgrounds
+- `vialis-logo-dark.svg` — Horizontal lockup for dark backgrounds
 
 ## Prerequisites
 - **Python 3.10+** (on Windows, check **Add Python to PATH** during install)
@@ -15,8 +25,6 @@ Indoor/classroom asset tracking system combining Ultralytics YOLO + ByteTrack (M
 - Optional: a webcam, or a sample `.mp4` video placed inside `data/raw_videos/`
 
 ## Quick Start (Recommended)
-
-First, clone the repository:
 
 ```bash
 git clone https://github.com/mudabot/indoor-asset-tracking-yolo.git
@@ -42,7 +50,7 @@ For a fast UI-only demo without downloading YOLO weights:
 scripts\start.bat --no-yolo
 ```
 
-Both launchers automatically create `.venv`, install `requirements.txt` on first run (cached via SHA-256), start FastAPI on `http://127.0.0.1:8000`, and open your default browser.
+Both launchers automatically create `.venv`, install `requirements.txt` once (cached via SHA-256), start FastAPI on `http://127.0.0.1:8000`, and open your default browser.
 
 ## Manual Setup
 
@@ -62,8 +70,6 @@ pip install -r requirements.txt
 uvicorn api.app:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Then open `http://127.0.0.1:8000` in your browser.
-
 ## Try With Sample Data (No Camera Needed)
 
 With the server running, open a **second terminal** inside the repo folder:
@@ -77,15 +83,20 @@ With the server running, open a **second terminal** inside the repo folder:
 .venv\Scripts\python.exe scripts\replay_frames.py --input data\outputs\sample_tracks.jsonl
 ```
 
-Sample detections (`laptop`, `book`, `chair`) will appear on the dashboard and trigger missing-asset alerts after 5 seconds without new frames.
+## Module 1 CLI (`tracking/run_tracker.py`)
 
-## Dashboard Controls (`ui/`)
-- **Live Video Feed:** MJPEG stream from `/video/stream` showing YOLO detections and bounding boxes.
-- **Webcam / Load Video / Stop Feed:** Start webcam index `0`, load a video from `data/raw_videos/` (e.g. `data/raw_videos/classroom_test.mp4`), or stop the feed.
-- **Pause Poll / Refresh:** Pause, resume, or manually refresh `/assets` and `/alerts`.
-- **Room W × L (m):** Adjust the floor-plan grid scale for mapped assets (`floor_xy`).
-- **Filters:** Filter tracked assets by class, state (`present` / `missing`), or ID/zone search.
-- **Ack / Export CSV / Reset State:** Acknowledge alerts, download a CSV snapshot (`/export/assets.csv`), or clear saved state (`/reset`).
+```bash
+# Save tracks as valid JSONL
+.venv/bin/python -m tracking.run_tracker --source data/raw_videos/classroom_test.mp4 --output data/outputs/tracks.jsonl
+
+# Stream detections live to Module 4 API
+.venv/bin/python -m tracking.run_tracker --source 0 --api-url http://127.0.0.1:8000/frames --imgsz 480 --frame-stride 2
+```
+
+## Using a Custom YOLO Model
+1. Save your trained weights to `models/weights/best.pt`.
+2. Set `YOLO_MODEL_PATH=models/weights/best.pt` (or `--model models/weights/best.pt`).
+3. Set `TARGET_CLASSES` to match your model's exact class names (or `TARGET_CLASSES=""` for all classes).
 
 ## Environment Variables
 

@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-label="VIALIS">
   <rect x="4" y="4" width="112" height="112" rx="28" fill="#0b1628"/>
   <g fill="none" stroke="#3b82f6" stroke-width="3.6" stroke-linecap="round">
-    <circle cx="60" cy="60" r="41" stroke-dasharray="235 23" transform="rotate(-12 60 60)"/>
-    <circle cx="60" cy="60" r="31" stroke-dasharray="168 30" transform="rotate(-2 60 60)"/>
-    <circle cx="60" cy="60" r="21" stroke-dasharray="106 26" transform="rotate(8 60 60)"/>
-    <circle cx="60" cy="60" r="11.5" stroke-dasharray="56 18" transform="rotate(14 60 60)"/>
+    <circle cx="60" cy="60" r="42"/>
+    <path d="M 88.51 45.47 A 32.0 32.0 0 1 1 74.53 31.49"/>
+    <path d="M 80.45 53.36 A 21.5 21.5 0 1 1 66.64 39.55"/>
+    <path d="M 71.36 58.20 A 11.5 11.5 0 1 1 61.80 48.64"/>
   </g>
-  <circle cx="77" cy="43" r="9" fill="#10b981" opacity="0.26"/>
-  <circle cx="77" cy="43" r="5.2" fill="#10b981"/>
+  <circle cx="78.03" cy="41.97" r="9" fill="#10b981" opacity="0.28"/>
+  <circle cx="78.03" cy="41.97" r="5.2" fill="#10b981"/>
 </svg>
